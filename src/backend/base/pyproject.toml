@@ -491,3 +491,6 @@ all = [
 
 [project.scripts]
 langflow-base = "langflow.langflow_launcher:main"
+
+[project.entry-points."langflow.plugins"]
+sso = "langflow.sso_plugin:register"

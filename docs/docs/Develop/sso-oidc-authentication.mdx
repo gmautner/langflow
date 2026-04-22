@@ -1,0 +1,112 @@
+---
+title: SSO with OIDC
+slug: /sso-oidc-authentication
+---
+
+Langflow can let users sign in via an OpenID Connect (OIDC) identity provider
+(Google, Microsoft Entra ID, Okta, Auth0, Keycloak, etc.) instead of (or in
+addition to) the built-in username + password login.
+
+The integration ships as an in-tree plugin (`langflow.sso_plugin`) that
+registers a small router via the `langflow.plugins` entry point. It is **off
+by default**; nothing changes until you enable it.
+
+## Enable SSO
+
+Set two environment variables and restart Langflow:
+
+```bash
+export LANGFLOW_SSO_ENABLED=true
+export LANGFLOW_SSO_CONFIG_FILE=/path/to/sso.yaml
+```
+
+When SSO is enabled, the login page renders a "Sign in with &lt;provider&gt;"
+button under the password form for each provider listed in your config file.
+The username/password form remains available.
+
+## Configuration file
+
+The config file is YAML. The single-provider shorthand and the multi-provider
+list form are both accepted.
+
+```yaml
+providers:
+  - id: google                       # URL-safe id, used in /sso/login?provider=<id>
+    provider_name: "Google"          # Shown on the button
+    client_id: "<your-client-id>.apps.googleusercontent.com"
+    client_secret: "<your-client-secret>"
+    discovery_url: "https://accounts.google.com/.well-known/openid-configuration"
+    redirect_uri: "https://langflow.example.com/api/v1/sso/callback"
+    scopes: "openid email profile"
+    email_claim: "email"
+    username_claim: "email"          # Google does not issue preferred_username
+    user_id_claim: "sub"
+```
+
+Field reference:
+
+| Field | Required | Notes |
+| ----- | -------- | ----- |
+| `id` | yes | URL-safe identifier; used in the `/sso/login?provider=<id>` URL. |
+| `provider_name` | yes | Human-readable label on the login button. |
+| `client_id` / `client_secret` | yes | Issued by your IdP for a "Web application" client. |
+| `discovery_url` | one of | OpenID discovery document. If omitted, you must set `authorization_endpoint`, `token_endpoint`, `jwks_uri` (and ideally `issuer`) yourself. |
+| `redirect_uri` | yes | Must match the URI registered in the IdP, and must point at `/api/v1/sso/callback` on your Langflow host. |
+| `scopes` | optional | Defaults to `"openid email profile"`. |
+| `email_claim` | optional | Defaults to `email`. |
+| `username_claim` | optional | Defaults to `preferred_username`. Set to `email` for Google. |
+| `user_id_claim` | optional | Defaults to `sub`. Stable identifier used to recognise returning users. |
+| `enabled` | optional | Defaults to `true`. Set to `false` to keep an entry in the file but skip it. |
+
+## How it works
+
+1. The user clicks "Sign in with &lt;provider&gt;" on the Langflow login page.
+2. The browser hits `GET /api/v1/sso/login?provider=<id>`. The plugin generates
+   a `state` value and a PKCE pair (S256), stores them in a short-lived signed
+   cookie (`lf_sso_state`, scoped to `/api/v1/sso`), and redirects to the
+   IdP's `authorization_endpoint`.
+3. The IdP authenticates the user and redirects back to
+   `GET /api/v1/sso/callback?code=...&state=...`.
+4. The plugin verifies the state cookie, exchanges the code for tokens at the
+   IdP's `token_endpoint`, and validates the ID token's signature against the
+   IdP's JWKS plus the `iss`, `aud`, and `exp` claims.
+5. The plugin then JIT-provisions the Langflow user:
+   - If a `SSOUserProfile` row already exists for `(provider, sub)`, the
+     associated user is reused.
+   - Otherwise a new `User` is created (active, non-superuser, with a random
+     unguessable password). Username comes from `username_claim`, falling back
+     to the local part of the email or `<provider>:<sub>`.
+6. The standard Langflow access/refresh cookies are set and the browser is
+   redirected to `/`.
+
+## JIT provisioning rules
+
+- New users are always created with `is_superuser=false` and `is_active=true`.
+- Returning users are matched only by `(sso_provider, sso_user_id)`. Email is
+  intentionally not used as a join key, because the base `User` table has no
+  email column and IdP-asserted emails are not authoritative across providers.
+- A user can have at most one `SSOUserProfile` (the schema enforces a unique
+  constraint on `user_id`); attempting to attach a second IdP to the same user
+  fails at the database layer.
+
+## Security notes
+
+- The state cookie is HMAC-signed with the same secret Langflow uses for its
+  JWTs (`LANGFLOW_SECRET_KEY`). Make sure that secret is set explicitly in
+  production deployments.
+- ID-token signatures are verified against the IdP JWKS using the algorithms
+  `RS256`, `RS384`, `RS512`, `ES256`, `ES384`, `ES512`. The `none` algorithm
+  is never accepted.
+- Token-endpoint error bodies are not surfaced to clients (they can echo the
+  `client_secret` back); the plugin returns a generic 401.
+- If you also expose `/api/v1/login` (password login), consider disabling
+  `LANGFLOW_NEW_USER_IS_ACTIVE` to prevent self-registration outside SSO.
+
+## Example: Google
+
+1. In the Google Cloud Console, create an OAuth 2.0 "Web application" client.
+2. Authorized redirect URI: `https://langflow.example.com/api/v1/sso/callback`.
+3. Drop the client id/secret into `sso.yaml` as in the example above.
+4. `LANGFLOW_SSO_ENABLED=true`, `LANGFLOW_SSO_CONFIG_FILE=/etc/langflow/sso.yaml`,
+   restart Langflow.
+5. Visit the login page; you should see a "Sign in with Google" button.

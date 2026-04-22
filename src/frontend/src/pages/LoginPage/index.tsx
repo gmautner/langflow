@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import LangflowLogo from "@/assets/LangflowLogo.svg?react";
 import { useLoginUser } from "@/controllers/API/queries/auth";
 import { CustomLink } from "@/customization/components/custom-link";
+import CustomSsoButtons from "@/customization/components/custom-sso-buttons";
 import { useSanitizeRedirectUrl } from "@/hooks/use-sanitize-redirect-url";
 import InputComponent from "../../components/core/parameterRenderComponent/components/inputComponent";
 import { Button } from "../../components/ui/button";
@@ -145,6 +146,7 @@ export default function LoginPage(): JSX.Element {
               </Button>
             </CustomLink>
           </div>
+          <CustomSsoButtons />
         </div>
       </div>
     </Form.Root>
